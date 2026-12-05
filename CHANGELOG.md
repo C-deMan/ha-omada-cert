@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.5.1] - 2026-12-05
+
+### Fixed
+- **Web API v2 Multipart Upload Metadata (`code -1001`)**: Sends the required JSON `data` multipart part (`{"cerName": ...}` / `{"keyName": ...}` with `application/json`) alongside `file` on `/api/v2/files/controller/certificate` and `/api/v2/files/controller/key`, with automatic format fallbacks.
+
+### Added
+- **Copy Output / Copy Logs Buttons**: Added clipboard copy buttons (with iframe-safe fallback) to the Ingress Web UI consoles.
+- **Mirror Web UI Action Logs**: Action button output is now also printed to container stdout so it appears in Home Assistant's add-on logs.
+
 ## [1.5.0] - 2026-12-05
 
 ### Added

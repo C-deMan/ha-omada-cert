@@ -460,14 +460,35 @@ def upload_and_apply_web_v2(session, web_url, token, omadac_id, cert_path, cert_
     # 1. Upload SSL Certificate
     cer_id = None
     uploaded_cert_name = "fullchain.pem"
-    cert_paths = ["files/controller/certificate", "files/controller/cert"]
+    cert_url = _build_v2_url(web_url, omadac_id, "files/controller/certificate")
     for upload_name, upload_bytes in cert_candidates:
-        for path in cert_paths:
-            url = _build_v2_url(web_url, omadac_id, path)
+        cert_upload_variants = [
+            (
+                "json-data(cerName)",
+                None,
+                {
+                    "data": (None, json.dumps({"cerName": upload_name}), "application/json"),
+                    "file": (upload_name, upload_bytes, "application/x-pem-file"),
+                },
+            ),
+            (
+                "json-data(cerName+cerType)",
+                None,
+                {
+                    "data": (None, json.dumps({"cerName": upload_name, "cerType": "PEM"}), "application/json"),
+                    "file": (upload_name, upload_bytes, "application/x-pem-file"),
+                },
+            ),
+            (
+                "query(cerName)",
+                {"cerName": upload_name},
+                {"file": (upload_name, upload_bytes, "application/x-pem-file")},
+            ),
+        ]
+        for label, params, files in cert_upload_variants:
             try:
-                logger.info(f"Uploading SSL Certificate ({upload_name}) via [POST {url}]...")
-                files = {"file": (upload_name, upload_bytes, "application/x-pem-file")}
-                res = session.post(url, headers=headers, files=files, timeout=30)
+                logger.info(f"Uploading SSL Certificate ({upload_name}, {label}) via [POST {cert_url}]...")
+                res = session.post(cert_url, headers=headers, params=params, files=files, timeout=30)
                 if res.status_code == 200:
                     data = res.json()
                     if data.get("errorCode") == 0:
@@ -475,11 +496,11 @@ def upload_and_apply_web_v2(session, web_url, token, omadac_id, cert_path, cert_
                         uploaded_cert_name = upload_name
                         logger.info(f"SSL Certificate ({upload_name}) uploaded via Web API v2! cerId={cer_id} (raw={data.get('result')})")
                         break
-                    logger.warning(f"Web API v2 cert upload at {url} ({upload_name}): {data.get('msg')} (code {data.get('errorCode')})")
+                    logger.warning(f"Web API v2 cert upload ({upload_name}, {label}): {data.get('msg')} (code {data.get('errorCode')})")
                 else:
-                    logger.debug(f"Web API v2 cert upload HTTP {res.status_code} at {url}")
+                    logger.debug(f"Web API v2 cert upload HTTP {res.status_code} ({label})")
             except Exception as exc:
-                logger.debug(f"Web API v2 cert upload exception at {url}: {exc}")
+                logger.debug(f"Web API v2 cert upload exception ({label}): {exc}")
         if cer_id is not None:
             break
 
@@ -489,24 +510,42 @@ def upload_and_apply_web_v2(session, web_url, token, omadac_id, cert_path, cert_
 
     # 2. Upload RSA Private Key
     key_id = None
-    key_paths = ["files/controller/key", "files/controller/ssl-key"]
-    for path in key_paths:
-        url = _build_v2_url(web_url, omadac_id, path)
+    key_url = _build_v2_url(web_url, omadac_id, "files/controller/key")
+    key_upload_variants = [
+        (
+            "json-data(keyName)",
+            None,
+            {
+                "data": (None, json.dumps({"keyName": "privkey.pem"}), "application/json"),
+                "file": ("privkey.pem", key_bytes, "application/x-pem-file"),
+            },
+        ),
+        (
+            "file-only",
+            None,
+            {"file": ("privkey.pem", key_bytes, "application/x-pem-file")},
+        ),
+        (
+            "query(keyName)",
+            {"keyName": "privkey.pem"},
+            {"file": ("privkey.pem", key_bytes, "application/x-pem-file")},
+        ),
+    ]
+    for label, params, files in key_upload_variants:
         try:
-            logger.info(f"Uploading RSA Private Key (privkey.pem) via [POST {url}]...")
-            files = {"file": ("privkey.pem", key_bytes, "application/x-pem-file")}
-            res = session.post(url, headers=headers, files=files, timeout=30)
+            logger.info(f"Uploading RSA Private Key (privkey.pem, {label}) via [POST {key_url}]...")
+            res = session.post(key_url, headers=headers, params=params, files=files, timeout=30)
             if res.status_code == 200:
                 data = res.json()
                 if data.get("errorCode") == 0:
                     key_id = _extract_upload_id(data.get("result"), "keyId")
                     logger.info(f"RSA Private Key uploaded via Web API v2! keyId={key_id} (raw={data.get('result')})")
                     break
-                logger.warning(f"Web API v2 key upload at {url}: {data.get('msg')} (code {data.get('errorCode')})")
+                logger.warning(f"Web API v2 key upload ({label}): {data.get('msg')} (code {data.get('errorCode')})")
             else:
-                logger.debug(f"Web API v2 key upload HTTP {res.status_code} at {url}")
+                logger.debug(f"Web API v2 key upload HTTP {res.status_code} ({label})")
         except Exception as exc:
-            logger.debug(f"Web API v2 key upload exception at {url}: {exc}")
+            logger.debug(f"Web API v2 key upload exception ({label}): {exc}")
 
     if not key_id:
         logger.error("Failed to upload RSA private key via Omada Web API v2.")

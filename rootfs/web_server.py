@@ -35,6 +35,8 @@ def run_command_action(cmd):
                 timeout=180
             )
             LAST_ACTION_OUTPUT = proc.stdout
+            if proc.stdout:
+                print(proc.stdout, flush=True)
             return proc.returncode == 0, proc.stdout
         except Exception as exc:
             LAST_ACTION_OUTPUT = f"Error executing action: {exc}"
@@ -292,10 +294,28 @@ class IngressHandler(BaseHTTPRequestHandler):
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 10px;
             margin-bottom: 10px;
             font-size: 13px;
             color: var(--text-muted);
         }}
+        .console-header-right {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }}
+        .btn-copy {{
+            background-color: #374151;
+            color: #f9fafb;
+            border: 1px solid #4b5563;
+            padding: 4px 10px;
+            border-radius: 5px;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background-color 0.15s ease;
+        }}
+        .btn-copy:hover {{ background-color: #4b5563; }}
         pre {{
             margin: 0;
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -378,7 +398,10 @@ class IngressHandler(BaseHTTPRequestHandler):
         <div class="console-card">
             <div class="console-header">
                 <span>Action Output Console</span>
-                <span id="actionTime">{status["last_action_time"] or "Idle"}</span>
+                <div class="console-header-right">
+                    <span id="actionTime">{status["last_action_time"] or "Idle"}</span>
+                    <button type="button" class="btn-copy" onclick="copyText('output', this)">📋 Copy Output</button>
+                </div>
             </div>
             <pre id="output">{status["last_action_output"] or "Ready for actions..."}</pre>
         </div>
@@ -386,7 +409,10 @@ class IngressHandler(BaseHTTPRequestHandler):
         <div class="console-card">
             <div class="console-header">
                 <span>Add-on Daemon Activity Log</span>
-                <span>Auto-refreshed</span>
+                <div class="console-header-right">
+                    <span>Auto-refreshed</span>
+                    <button type="button" class="btn-copy" onclick="copyText('daemonLogs', this)">📋 Copy Logs</button>
+                </div>
             </div>
             <pre id="daemonLogs" style="color: #7ee787;">{status["recent_logs"] or "No log output recorded yet."}</pre>
         </div>
@@ -395,6 +421,38 @@ class IngressHandler(BaseHTTPRequestHandler):
     <script>
         const baseUrl = "{ingress_path}";
         
+        async function copyText(elementId, btn) {{
+            const el = document.getElementById(elementId);
+            if (!el) return;
+            const text = el.innerText || "";
+            const originalLabel = btn.innerText;
+            let copied = false;
+            try {{
+                if (navigator.clipboard && window.isSecureContext) {{
+                    await navigator.clipboard.writeText(text);
+                    copied = true;
+                }}
+            }} catch (err) {{
+                copied = false;
+            }}
+            if (!copied) {{
+                const ta = document.createElement("textarea");
+                ta.value = text;
+                ta.style.position = "fixed";
+                ta.style.opacity = "0";
+                document.body.appendChild(ta);
+                ta.select();
+                try {{
+                    copied = document.execCommand("copy");
+                }} catch (err) {{
+                    copied = false;
+                }}
+                document.body.removeChild(ta);
+            }}
+            btn.innerText = copied ? "✅ Copied!" : "❌ Copy failed";
+            setTimeout(() => {{ btn.innerText = originalLabel; }}, 2000);
+        }}
+
         async function triggerAction(action) {{
             const btnCheck = document.getElementById("btnCheck");
             const btnForce = document.getElementById("btnForce");
