@@ -171,67 +171,96 @@ def enable_openapi_certificate(session, base_urls, token, omadac_id, cer_name="c
     """
     Commit and apply the certificate in Omada controller settings (equivalent to pressing 'Save' in the Web UI).
     """
+    if not omadac_id:
+        return False
+
     logger.info("Committing and applying SSL certificate settings in Omada Controller...")
-    headers_list = [
-        {"Authorization": f"AccessToken={token}", "Content-Type": "application/json"},
-        {"Authorization": f"AccessToken={token}", "accessToken": token, "Csrf-Token": token, "Content-Type": "application/json"}
+    headers = {"Authorization": f"AccessToken={token}", "Content-Type": "application/json"}
+
+    cert_obj = {
+        "enable": True,
+        "cerType": cer_type,
+        "cerName": cer_name,
+        "keyName": key_name
+    }
+    if cer_id:
+        cert_obj["cerId"] = cer_id
+    if key_id:
+        cert_obj["keyId"] = key_id
+
+    payloads = [
+        {"certificate": cert_obj},
+        cert_obj,
+        {"enable": True}
     ]
 
-    enable_urls = []
+    candidate_routes = []
     for b_url in base_urls:
-        if omadac_id:
-            enable_urls.extend([
-                f"{b_url}/openapi/v1/{omadac_id}/system/setting/certificate",
-                f"{b_url}/openapi/v1/{omadac_id}/system/setting/ssl",
-                f"{b_url}/openapi/v1/{omadac_id}/system/setting/customcert",
-                f"{b_url}/openapi/v1/{omadac_id}/system/setting/certificate/enable",
-                f"{b_url}/openapi/v1/{omadac_id}/cmd/apply-certificate"
-            ])
+        candidate_routes.extend([
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadac_id}/system/setting"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/system/setting"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/controller/setting"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/controller/setting"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/setting/controller"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/setting/controller"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/system/setting/https-certificate"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/system/setting/https-certificate"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/system/setting/certificate/enable"),
+            (session.post, "POST", f"{b_url}/openapi/v1/{omadacId}/cmd/apply-certificate"),
+        ])
 
-    payloads = []
-    if cer_id and key_id:
-        payloads.append({
-            "enable": True,
-            "cerId": cer_id,
-            "keyId": key_id,
-            "cerName": cer_name,
-            "keyName": key_name,
-            "cerType": cer_type
-        })
-    payloads.extend([
-        {"enable": True, "cerName": cer_name, "keyName": key_name, "cerType": cer_type},
-        {"enable": True, "cerType": cer_type},
-        {"enable": True}
-    ])
+    # Probe GET on parent settings routes to aid diagnostics if enabling fails
+    for b_url in base_urls[:1]:
+        for probe_path in [f"{b_url}/openapi/v1/{omadac_id}/system/setting", f"{b_url}/openapi/v1/{omadac_id}/controller/setting"]:
+            try:
+                probe_res = session.get(probe_path, headers=headers, timeout=10)
+                if probe_res.status_code == 200:
+                    probe_data = probe_res.json()
+                    if probe_data.get("errorCode") == 0 and isinstance(probe_data.get("result"), dict):
+                        logger.info(f"Settings probe [GET {probe_path}] keys: {sorted(probe_data['result'].keys())}")
+            except Exception as exc:
+                logger.debug(f"Settings probe failed at {probe_path}: {exc}")
 
-    attempt_errors = []
-    for u in enable_urls:
+    detailed_errors = []
+    unsupported_routes = []
+
+    for method, mname, url in candidate_routes:
         for payload in payloads:
-            for headers in headers_list:
-                for method, mname in [(session.patch, "PATCH"), (session.put, "PUT"), (session.post, "POST")]:
-                    try:
-                        res = method(u, headers=headers, json=payload, timeout=10)
-                        if res.status_code == 200:
-                            data = res.json()
-                            if data.get("errorCode") == 0:
-                                logger.info(f"Custom certificate successfully committed & applied via [{mname} {u}] -> {payload}!")
-                                return True
-                            err_summary = f"{mname} {u} -> errorCode={data.get('errorCode')}, msg={data.get('msg')}"
-                            logger.debug(f"Apply response: {err_summary}")
-                            if err_summary not in attempt_errors and len(attempt_errors) < 8:
-                                attempt_errors.append(err_summary)
-                        else:
-                            err_summary = f"{mname} {u} -> HTTP {res.status_code}"
-                            logger.debug(f"Apply response: {err_summary}")
-                            if err_summary not in attempt_errors and len(attempt_errors) < 8:
-                                attempt_errors.append(err_summary)
-                    except Exception as exc:
-                        logger.debug(f"Exception enabling certificate at {u}: {exc}")
+            try:
+                res = method(url, headers=headers, json=payload, timeout=10)
+                if res.status_code == 200:
+                    data = res.json()
+                    err_code = data.get("errorCode")
+                    if err_code == 0:
+                        logger.info(f"Custom certificate successfully committed & applied via [{mname} {url}] -> {payload}!")
+                        return True
+                    if err_code == -1600:
+                        unsupported_routes.append(f"{mname} {url}")
+                        break
+                    err_summary = f"{mname} {url} -> errorCode={err_code}, msg={data.get('msg')}"
+                    logger.debug(f"Apply response: {err_summary}")
+                    if err_summary not in detailed_errors and len(detailed_errors) < 10:
+                        detailed_errors.append(err_summary)
+                else:
+                    err_summary = f"{mname} {url} -> HTTP {res.status_code}"
+                    logger.debug(f"Apply response: {err_summary}")
+                    if err_summary not in detailed_errors and len(detailed_errors) < 10:
+                        detailed_errors.append(err_summary)
+                    if res.status_code in (404, 405):
+                        break
+            except Exception as exc:
+                logger.debug(f"Exception enabling certificate at {url}: {exc}")
+                break
 
-    if attempt_errors:
-        logger.error("Failed to enable/commit SSL certificate on Omada Controller. Sample API responses:")
-        for err in attempt_errors:
+    if detailed_errors:
+        logger.error("Failed to enable/commit SSL certificate on Omada Controller. API error responses:")
+        for err in detailed_errors:
             logger.error(f"  - {err}")
+    elif unsupported_routes:
+        logger.error(
+            f"Omada OpenAPI returned -1600 (Unsupported request path) for all {len(unsupported_routes)} enable routes "
+            f"(first 5: {', '.join(unsupported_routes[:5])})."
+        )
     else:
         logger.error("Failed to enable/commit SSL certificate on Omada Controller (no valid API responses received).")
     return False

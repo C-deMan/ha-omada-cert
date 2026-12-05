@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.4.10] - 2026-12-05
+
+### Fixed
+- **Expanded & Faster Certificate Activation Probing**: Added parent Omada settings endpoints (`PATCH`/`PUT /openapi/v1/{omadacId}/system/setting`, `/controller/setting`, `/setting/controller`, `/system/setting/https-certificate`) with nested `{"certificate": {...}}` payloads, and short-circuited `-1600` unsupported routes to avoid redundant retries and surface actionable API responses.
+
 ## [1.4.9] - 2026-12-05
 
 ### Fixed
