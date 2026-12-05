@@ -198,15 +198,15 @@ def enable_openapi_certificate(session, base_urls, token, omadac_id, cer_name="c
     for b_url in base_urls:
         candidate_routes.extend([
             (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadac_id}/system/setting"),
-            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/system/setting"),
-            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/controller/setting"),
-            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/controller/setting"),
-            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/setting/controller"),
-            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/setting/controller"),
-            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/system/setting/https-certificate"),
-            (session.put, "PUT", f"{b_url}/openapi/v1/{omadacId}/system/setting/https-certificate"),
-            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadacId}/system/setting/certificate/enable"),
-            (session.post, "POST", f"{b_url}/openapi/v1/{omadacId}/cmd/apply-certificate"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadac_id}/system/setting"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadac_id}/controller/setting"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadac_id}/controller/setting"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadac_id}/setting/controller"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadac_id}/setting/controller"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadac_id}/system/setting/https-certificate"),
+            (session.put, "PUT", f"{b_url}/openapi/v1/{omadac_id}/system/setting/https-certificate"),
+            (session.patch, "PATCH", f"{b_url}/openapi/v1/{omadac_id}/system/setting/certificate/enable"),
+            (session.post, "POST", f"{b_url}/openapi/v1/{omadac_id}/cmd/apply-certificate"),
         ])
 
     # Probe GET on parent settings routes to aid diagnostics if enabling fails

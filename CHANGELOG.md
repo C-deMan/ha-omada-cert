@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.4.11] - 2026-12-05
+
+### Fixed
+- Fixed `NameError` typo (`omadacId` → `omadac_id`) in `enable_openapi_certificate()` route list.
+
 ## [1.4.10] - 2026-12-05
 
 ### Fixed
