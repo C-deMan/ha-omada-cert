@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Deploy SSL certificates to TP-Link Omada Controller (OC200, OC300, and Software Controller)
-using Omada OpenAPI Application Client (Client ID & Client Secret).
+using Omada Web API v2 (local admin username/password) with optional OpenAPI v1 fallback.
 """
 
 import sys
@@ -371,6 +371,225 @@ def upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path,
     return False
 
 
+def _build_v2_url(web_url, omadac_id, path):
+    """Build an Omada Web API v2 URL with or without omadacId prefix."""
+    prefix = f"/{omadac_id}" if omadac_id else ""
+    return f"{web_url}{prefix}/api/v2/{path.lstrip('/')}"
+
+
+def authenticate_web_v2(session, web_urls, username, password, omadac_id=None):
+    """Authenticate with Omada Controller internal Web API v2 (session cookie + Csrf-Token)."""
+    logger.info("Authenticating with Omada Controller via Web API v2 (local admin)...")
+    payload = {"username": username, "password": password}
+    headers = {"Content-Type": "application/json"}
+
+    for w_url in web_urls:
+        login_urls = [_build_v2_url(w_url, omadac_id, "login")]
+        if omadac_id:
+            login_urls.append(f"{w_url}/api/v2/login")
+        for login_url in login_urls:
+            try:
+                res = session.post(login_url, json=payload, headers=headers, timeout=15)
+                if res.status_code == 200:
+                    data = res.json()
+                    err_code = data.get("errorCode")
+                    if err_code == 0:
+                        result = data.get("result", {})
+                        token = result.get("token") if isinstance(result, dict) else None
+                        if token:
+                            logger.info(f"Web API v2 login succeeded via [POST {login_url}]")
+                            return token, w_url
+                    else:
+                        logger.warning(f"Web API v2 login response at {login_url}: {data.get('msg')} (code {err_code})")
+                else:
+                    logger.debug(f"Web API v2 login HTTP {res.status_code} at {login_url}")
+            except Exception as exc:
+                logger.debug(f"Web API v2 login error at {login_url}: {exc}")
+
+    return None, None
+
+
+def logout_web_v2(session, web_url, token, omadac_id=None):
+    """Cleanly close the Web API v2 session."""
+    try:
+        logout_url = _build_v2_url(web_url, omadac_id, "logout")
+        session.post(logout_url, headers={"Csrf-Token": token}, timeout=5)
+    except Exception:
+        pass
+
+
+def get_web_v2_controller_setting(session, web_url, token, omadac_id=None):
+    """Retrieve controller settings (including certificate object) via Web API v2."""
+    headers = {"Csrf-Token": token}
+    candidate_paths = ["controller/setting", "system/setting/certificate"]
+    for path in candidate_paths:
+        url = _build_v2_url(web_url, omadac_id, path)
+        try:
+            res = session.get(url, headers=headers, timeout=15)
+            if res.status_code == 200:
+                data = res.json()
+                if data.get("errorCode") == 0 and isinstance(data.get("result"), dict):
+                    result = data["result"]
+                    cert_section = result.get("certificate") if "certificate" in result else result
+                    logger.info(f"Web API v2 certificate query via [GET {url}] -> {cert_section}")
+                    return result, path
+                logger.debug(f"Web API v2 GET {url}: {data.get('msg')} (code {data.get('errorCode')})")
+        except Exception as exc:
+            logger.debug(f"Web API v2 GET error at {url}: {exc}")
+    return None, None
+
+
+def _extract_upload_id(result, primary_key):
+    """Extract cerId or keyId from Omada Web API v2 file upload result."""
+    if isinstance(result, dict):
+        return result.get(primary_key) or result.get("id") or result.get("fileId")
+    if isinstance(result, str) and result.strip():
+        return result.strip()
+    return None
+
+
+def upload_and_apply_web_v2(session, web_url, token, omadac_id, cert_path, cert_bytes, key_bytes):
+    """Upload certificate & RSA key via Web API v2, then enable/commit them in controller settings."""
+    headers = {"Csrf-Token": token}
+    cert_candidates = [("fullchain.pem", cert_bytes)]
+    cert_leaf_path = cert_path.replace("fullchain.pem", "cert.pem")
+    if cert_leaf_path != cert_path and os.path.exists(cert_leaf_path):
+        with open(cert_leaf_path, "rb") as clf:
+            cert_candidates.append(("cert.pem", clf.read()))
+
+    # 1. Upload SSL Certificate
+    cer_id = None
+    uploaded_cert_name = "fullchain.pem"
+    cert_paths = ["files/controller/certificate", "files/controller/cert"]
+    for upload_name, upload_bytes in cert_candidates:
+        for path in cert_paths:
+            url = _build_v2_url(web_url, omadac_id, path)
+            try:
+                logger.info(f"Uploading SSL Certificate ({upload_name}) via [POST {url}]...")
+                files = {"file": (upload_name, upload_bytes, "application/x-pem-file")}
+                res = session.post(url, headers=headers, files=files, timeout=30)
+                if res.status_code == 200:
+                    data = res.json()
+                    if data.get("errorCode") == 0:
+                        cer_id = _extract_upload_id(data.get("result"), "cerId")
+                        uploaded_cert_name = upload_name
+                        logger.info(f"SSL Certificate ({upload_name}) uploaded via Web API v2! cerId={cer_id} (raw={data.get('result')})")
+                        break
+                    logger.warning(f"Web API v2 cert upload at {url} ({upload_name}): {data.get('msg')} (code {data.get('errorCode')})")
+                else:
+                    logger.debug(f"Web API v2 cert upload HTTP {res.status_code} at {url}")
+            except Exception as exc:
+                logger.debug(f"Web API v2 cert upload exception at {url}: {exc}")
+        if cer_id is not None:
+            break
+
+    if not cer_id:
+        logger.error("Failed to upload SSL certificate via Omada Web API v2.")
+        return False
+
+    # 2. Upload RSA Private Key
+    key_id = None
+    key_paths = ["files/controller/key", "files/controller/ssl-key"]
+    for path in key_paths:
+        url = _build_v2_url(web_url, omadac_id, path)
+        try:
+            logger.info(f"Uploading RSA Private Key (privkey.pem) via [POST {url}]...")
+            files = {"file": ("privkey.pem", key_bytes, "application/x-pem-file")}
+            res = session.post(url, headers=headers, files=files, timeout=30)
+            if res.status_code == 200:
+                data = res.json()
+                if data.get("errorCode") == 0:
+                    key_id = _extract_upload_id(data.get("result"), "keyId")
+                    logger.info(f"RSA Private Key uploaded via Web API v2! keyId={key_id} (raw={data.get('result')})")
+                    break
+                logger.warning(f"Web API v2 key upload at {url}: {data.get('msg')} (code {data.get('errorCode')})")
+            else:
+                logger.debug(f"Web API v2 key upload HTTP {res.status_code} at {url}")
+        except Exception as exc:
+            logger.debug(f"Web API v2 key upload exception at {url}: {exc}")
+
+    if not key_id:
+        logger.error("Failed to upload RSA private key via Omada Web API v2.")
+        return False
+
+    # 3. Commit & Enable in Controller Settings
+    current_setting, _ = get_web_v2_controller_setting(session, web_url, token, omadac_id)
+    cert_obj = {}
+    if isinstance(current_setting, dict) and isinstance(current_setting.get("certificate"), dict):
+        cert_obj.update(current_setting["certificate"])
+    cert_obj.update({
+        "enable": True,
+        "cerType": "PEM",
+        "cerId": cer_id,
+        "cerName": uploaded_cert_name,
+        "keyId": key_id,
+        "keyName": "privkey.pem"
+    })
+
+    json_headers = {"Csrf-Token": token, "Content-Type": "application/json"}
+    apply_attempts = [
+        (session.patch, "PATCH", _build_v2_url(web_url, omadac_id, "controller/setting"), {"certificate": cert_obj}),
+        (session.put, "PUT", _build_v2_url(web_url, omadac_id, "controller/setting"), {"certificate": cert_obj}),
+        (session.patch, "PATCH", _build_v2_url(web_url, omadac_id, "system/setting/certificate"), cert_obj),
+        (session.put, "PUT", _build_v2_url(web_url, omadac_id, "system/setting/certificate"), cert_obj),
+    ]
+
+    applied = False
+    for method, mname, url, payload in apply_attempts:
+        try:
+            logger.info(f"Applying HTTPS certificate settings via [{mname} {url}]...")
+            res = method(url, headers=json_headers, json=payload, timeout=15)
+            if res.status_code == 200:
+                data = res.json()
+                if data.get("errorCode") == 0:
+                    logger.info(f"HTTPS certificate committed & enabled successfully via [{mname} {url}]!")
+                    applied = True
+                    break
+                logger.warning(f"Web API v2 apply at {mname} {url}: {data.get('msg')} (code {data.get('errorCode')})")
+            else:
+                logger.warning(f"Web API v2 apply HTTP {res.status_code} at {mname} {url}")
+        except Exception as exc:
+            logger.debug(f"Web API v2 apply exception at {mname} {url}: {exc}")
+
+    if not applied:
+        logger.error("Failed to commit/enable certificate settings via Omada Web API v2.")
+        return False
+
+    time.sleep(1)
+    updated_setting, _ = get_web_v2_controller_setting(session, web_url, token, omadac_id)
+    if isinstance(updated_setting, dict):
+        final_cert = updated_setting.get("certificate", updated_setting)
+        logger.info(f"Final Omada Web API v2 Certificate Status: {final_cert}")
+        if isinstance(final_cert, dict) and final_cert.get("enable") is not True:
+            logger.error("Omada Controller reported enable != True after applying certificate.")
+            return False
+
+    return True
+
+
+def reboot_web_v2(session, web_url, token, omadac_id=None):
+    """Trigger an Omada Controller reboot via Web API v2 so the new TLS certificate takes effect."""
+    headers = {"Csrf-Token": token, "Content-Type": "application/json"}
+    reboot_paths = ["cmd/reboot", "maintenance/reboot", "controller/reboot"]
+    for path in reboot_paths:
+        url = _build_v2_url(web_url, omadac_id, path)
+        try:
+            logger.info(f"Triggering Omada Controller reboot via [POST {url}]...")
+            res = session.post(url, headers=headers, json={}, timeout=15)
+            if res.status_code == 200:
+                data = res.json()
+                if data.get("errorCode") == 0:
+                    logger.info(f"Omada Controller reboot accepted via [POST {url}] -> {data.get('result')}")
+                    return True
+                logger.warning(f"Web API v2 reboot response at {url}: {data.get('msg')} (code {data.get('errorCode')})")
+            else:
+                logger.debug(f"Web API v2 reboot HTTP {res.status_code} at {url}")
+        except Exception as exc:
+            logger.debug(f"Web API v2 reboot exception at {url}: {exc}")
+    logger.warning("Could not trigger automatic Omada Controller reboot via Web API v2. Please reboot the controller manually to activate the new TLS certificate.")
+    return False
+
+
 def execute_deployment(cert_path, key_path, options_file):
     options = {}
     if os.path.exists(options_file):
@@ -389,6 +608,9 @@ def execute_deployment(cert_path, key_path, options_file):
         return True
 
     url = omada_cfg.get("url", "").rstrip("/")
+    username = omada_cfg.get("username", "").strip()
+    password = omada_cfg.get("password", "").strip()
+    reboot_on_update = omada_cfg.get("reboot_on_update", True)
     client_id = omada_cfg.get("client_id", "").strip()
     client_secret = omada_cfg.get("client_secret", "").strip()
     omadac_id = omada_cfg.get("omadac_id", "").strip() or None
@@ -398,8 +620,15 @@ def execute_deployment(cert_path, key_path, options_file):
         logger.error("Missing required Omada configuration: 'url'.")
         return False
 
-    if not client_id or not client_secret or client_id == "YOUR_OMADA_CLIENT_ID":
-        logger.error("Please configure Omada OpenAPI Application Client (client_id and client_secret).")
+    use_web_v2 = bool(username and password and username != "YOUR_OMADA_USERNAME")
+    use_openapi = bool(client_id and client_secret and client_id != "YOUR_OMADA_CLIENT_ID")
+
+    if not use_web_v2 and not use_openapi:
+        logger.error("Please configure Omada Web API v2 credentials ('username' and 'password') in add-on options.")
+        return False
+
+    if not os.path.exists(cert_path) or not os.path.exists(key_path):
+        logger.error(f"Certificate files not found: {cert_path}, {key_path}")
         return False
 
     if not verify_ssl:
@@ -414,28 +643,27 @@ def execute_deployment(cert_path, key_path, options_file):
     host = parsed_url.hostname or url.replace("https://", "").replace("http://", "").split(":")[0]
     port = parsed_url.port or (8043 if ":8043" in url else (443 if ":443" in url else 8043))
 
-    base_urls = []
     if ":443" in url:
-        base_urls = [url, url.replace(":443", ":8043")]
+        openapi_urls = [url, url.replace(":443", ":8043")]
+        web_urls = [url, url.replace(":443", ":8043")]
     elif ":8043" in url:
-        base_urls = [url.replace(":8043", ":443"), url]
+        openapi_urls = [url.replace(":8043", ":443"), url]
+        web_urls = [url, url.replace(":8043", ":443")]
     else:
-        base_urls = [f"{url}:443", f"{url}:8043", url]
+        openapi_urls = [f"{url}:443", f"{url}:8043", url]
+        web_urls = [f"{url}:8043", f"{url}:443", url]
 
     discovered_id = get_controller_info(session, url)
+    if not discovered_id:
+        for alt_url in web_urls:
+            if alt_url != url:
+                discovered_id = get_controller_info(session, alt_url)
+                if discovered_id:
+                    break
     if discovered_id:
         omadac_id = discovered_id
     elif omadac_id:
         logger.info(f"Using configured Controller ID: {omadac_id}")
-
-    token, omadac_id = authenticate_openapi(session, url, client_id, client_secret, omadac_id)
-    if not token:
-        logger.error("Failed to authenticate with Omada OpenAPI. Please check client_id and client_secret.")
-        return False
-
-    if not os.path.exists(cert_path) or not os.path.exists(key_path):
-        logger.error(f"Certificate files not found: {cert_path}, {key_path}")
-        return False
 
     local_cert = get_cert_details_file(cert_path)
     local_fp = local_cert.get("sha256 fingerprint")
@@ -468,25 +696,10 @@ def execute_deployment(cert_path, key_path, options_file):
         if live_match:
             break
 
-    existing_cert = get_openapi_certificate_info(session, base_urls, token, omadac_id)
-    is_enabled = bool(existing_cert and existing_cert.get("enable") is True)
-    if live_match and (is_enabled or existing_cert is None):
-        logger.info("Omada Controller is already active with the valid, matching certificate. No upload required.")
-        return True
-
-    if existing_cert is not None:
-        logger.info(
-            f"Omada Controller certificate needs updating "
-            f"(live_match={live_match}, enable={is_enabled}, cerType={existing_cert.get('cerType')}). "
-            f"Proceeding with upload..."
-        )
-    else:
-        logger.info("Omada Controller certificate needs updating (live TLS does not match local cert). Proceeding with upload...")
-
+    # Load certificate and convert private key to RSA PKCS#1 format
     with open(cert_path, "rb") as cf:
         cert_bytes = cf.read()
 
-    # Convert/validate key to standard RSA PKCS#1 format (BEGIN RSA PRIVATE KEY)
     try:
         rsa_proc = subprocess.run(
             ["openssl", "rsa", "-in", key_path],
@@ -501,12 +714,88 @@ def execute_deployment(cert_path, key_path, options_file):
         with open(key_path, "rb") as kf:
             key_bytes = kf.read()
 
-    combined_pem_bytes = cert_bytes.rstrip() + b"\n" + key_bytes.lstrip()
+    if use_web_v2:
+        token, active_web_url = authenticate_web_v2(session, web_urls, username, password, omadac_id)
+        if not token:
+            logger.error("Failed to authenticate with Omada Web API v2. Verify local admin username/password (ensure 2FA is disabled for this account).")
+            return False
 
-    uploaded = upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path, key_path, cert_bytes, key_bytes, combined_pem_bytes)
+        try:
+            current_setting, _ = get_web_v2_controller_setting(session, active_web_url, token, omadac_id)
+            cert_section = None
+            if isinstance(current_setting, dict):
+                cert_section = current_setting.get("certificate", current_setting)
+            is_enabled = bool(isinstance(cert_section, dict) and cert_section.get("enable") is True)
+
+            if live_match and (is_enabled or cert_section is None):
+                logger.info("Omada Controller is already active with the valid, matching certificate. No upload required.")
+                return True
+
+            logger.info(
+                f"Omada Controller certificate needs updating "
+                f"(live_match={live_match}, enable={is_enabled}). Proceeding with Web API v2 upload & activation..."
+            )
+
+            uploaded = upload_and_apply_web_v2(session, active_web_url, token, omadac_id, cert_path, cert_bytes, key_bytes)
+            if not uploaded:
+                return False
+
+            logger.info("Omada SSL certificate and RSA private key uploaded and enabled successfully via Web API v2.")
+            time.sleep(2)
+            verified_live = False
+            for p in ports_to_check:
+                probed_cert = get_live_tls_cert_details(host, p, sni_hostname=primary_domain)
+                if probed_cert and local_fp and probed_cert.get("sha256 fingerprint") == local_fp:
+                    logger.info(f"Verified live TLS certificate on port {p} now matches the renewed local certificate.")
+                    verified_live = True
+                    break
+
+            if not verified_live:
+                if reboot_on_update:
+                    logger.info("Live TLS probe still shows previous certificate. Rebooting Omada Controller to activate the updated certificate...")
+                    reboot_web_v2(session, active_web_url, token, omadac_id)
+                else:
+                    logger.warning(
+                        "Certificate was uploaded and enabled, but live TLS probe does not yet serve the new certificate "
+                        "and 'reboot_on_update' is disabled. Restart Omada Controller manually to activate it."
+                    )
+
+            if local_fp and verified_live:
+                try:
+                    with open("/data/last_deployed_cert_fingerprint", "w") as f:
+                        f.write(local_fp)
+                except Exception:
+                    pass
+            return True
+        finally:
+            logout_web_v2(session, active_web_url, token, omadac_id)
+
+    # OpenAPI v1 fallback (when username/password are not configured)
+    logger.warning("Using legacy OpenAPI v1 fallback. Configure omada.username and omada.password to enable Web API v2 full activation.")
+    token, omadac_id = authenticate_openapi(session, url, client_id, client_secret, omadac_id)
+    if not token:
+        logger.error("Failed to authenticate with Omada OpenAPI. Please check client_id and client_secret.")
+        return False
+
+    existing_cert = get_openapi_certificate_info(session, openapi_urls, token, omadac_id)
+    is_enabled = bool(existing_cert and existing_cert.get("enable") is True)
+    if live_match and (is_enabled or existing_cert is None):
+        logger.info("Omada Controller is already active with the valid, matching certificate. No upload required.")
+        return True
+
+    if existing_cert is not None:
+        logger.info(
+            f"Omada Controller certificate needs updating "
+            f"(live_match={live_match}, enable={is_enabled}, cerType={existing_cert.get('cerType')}). "
+            f"Proceeding with upload..."
+        )
+    else:
+        logger.info("Omada Controller certificate needs updating (live TLS does not match local cert). Proceeding with upload...")
+
+    combined_pem_bytes = cert_bytes.rstrip() + b"\n" + key_bytes.lstrip()
+    uploaded = upload_openapi_cert_and_key(session, openapi_urls, token, omadac_id, cert_path, key_path, cert_bytes, key_bytes, combined_pem_bytes)
     if uploaded:
         logger.info("Omada SSL certificate and RSA private key uploaded and enabled successfully via OpenAPI.")
-        # Re-verify live TLS certificate after applying
         time.sleep(2)
         verified_live = False
         for p in ports_to_check:

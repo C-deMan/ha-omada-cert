@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0] - 2026-12-05
+
+### Added
+- **Omada Web API v2 Support (Full Upload + Activation + Optional Reboot)**:
+  - Authenticates via `POST /{omadacId}/api/v2/login` using a local Omada admin `username` and `password` (`TPOMADA_SESSIONID` cookie + `Csrf-Token`).
+  - Uploads certificate (`fullchain.pem`, fallback `cert.pem`) and RSA PKCS#1 private key via `/api/v2/files/controller/certificate` and `/api/v2/files/controller/key`.
+  - Commits and activates the certificate (`enable: true`) via `PATCH /{omadacId}/api/v2/controller/setting`.
+  - Added `omada.reboot_on_update` option (default `true`): reboots the controller via `POST /{omadacId}/api/v2/cmd/reboot` only when a new certificate is uploaded and enabled and live TLS has not yet switched over.
+  - Cleanly logs out via `POST /{omadacId}/api/v2/logout` after each run.
+  - Keeps OpenAPI `client_id`/`client_secret` optional in `config.yaml` schema for backwards-compatible upgrades.
+- **Updated Ingress Dashboard**: Displays active authentication mode (`Web API v2` vs `OpenAPI`) and `reboot_on_update` state.
+
 ## [1.4.11] - 2026-12-05
 
 ### Fixed

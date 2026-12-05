@@ -80,6 +80,15 @@ def get_status_data():
         except Exception:
             pass
 
+    omada_cfg = options.get("omada", {})
+    has_v2_creds = bool(
+        omada_cfg.get("username")
+        and omada_cfg.get("password")
+        and omada_cfg.get("username") != "YOUR_OMADA_USERNAME"
+    )
+    auth_mode = "Web API v2 (Local Admin)" if has_v2_creds else "OpenAPI Application Client"
+    reboot_on_update = omada_cfg.get("reboot_on_update", True)
+
     return {
         "primary_domain": primary_domain,
         "domains": domains,
@@ -87,8 +96,10 @@ def get_status_data():
         "cert_subject": cert_info.get("subject", "N/A"),
         "cert_expires": cert_info.get("notafter", "N/A"),
         "cert_fingerprint": cert_info.get("sha256 fingerprint", "N/A"),
-        "omada_enabled": options.get("omada", {}).get("enabled", False),
-        "omada_url": options.get("omada", {}).get("url", "N/A"),
+        "omada_enabled": omada_cfg.get("enabled", False),
+        "omada_url": omada_cfg.get("url", "N/A"),
+        "omada_auth_mode": auth_mode,
+        "omada_reboot_on_update": reboot_on_update,
         "schedule_frequency": options.get("schedule_frequency", "daily"),
         "schedule_time": options.get("schedule_time", "03:00"),
         "last_action_time": LAST_ACTION_TIME,
@@ -336,15 +347,15 @@ class IngressHandler(BaseHTTPRequestHandler):
                 </div>
                 <div class="item">
                     <div class="item-label">Authentication</div>
-                    <div class="item-value">OpenAPI Application Client</div>
+                    <div class="item-value">{status["omada_auth_mode"]}</div>
                 </div>
                 <div class="item">
                     <div class="item-label">Scheduled Maintenance</div>
                     <div class="item-value">{str(status["schedule_frequency"]).capitalize()} at {status["schedule_time"]}</div>
                 </div>
                 <div class="item">
-                    <div class="item-label">Key & Format</div>
-                    <div class="item-value">RSA PEM (/certificate & /ssl-key)</div>
+                    <div class="item-label">Key & Activation</div>
+                    <div class="item-value">RSA PEM (Reboot on update: {"Enabled" if status["omada_reboot_on_update"] else "Disabled"})</div>
                 </div>
             </div>
         </div>
