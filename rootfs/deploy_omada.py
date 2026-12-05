@@ -204,6 +204,7 @@ def enable_openapi_certificate(session, base_urls, token, omadac_id, cer_name="c
         {"enable": True}
     ])
 
+    attempt_errors = []
     for u in enable_urls:
         for payload in payloads:
             for headers in headers_list:
@@ -215,9 +216,24 @@ def enable_openapi_certificate(session, base_urls, token, omadac_id, cer_name="c
                             if data.get("errorCode") == 0:
                                 logger.info(f"Custom certificate successfully committed & applied via [{mname} {u}] -> {payload}!")
                                 return True
-                            logger.debug(f"Apply response at {u} ({mname}): {data.get('msg')} (code {data.get('errorCode')})")
+                            err_summary = f"{mname} {u} -> errorCode={data.get('errorCode')}, msg={data.get('msg')}"
+                            logger.debug(f"Apply response: {err_summary}")
+                            if err_summary not in attempt_errors and len(attempt_errors) < 8:
+                                attempt_errors.append(err_summary)
+                        else:
+                            err_summary = f"{mname} {u} -> HTTP {res.status_code}"
+                            logger.debug(f"Apply response: {err_summary}")
+                            if err_summary not in attempt_errors and len(attempt_errors) < 8:
+                                attempt_errors.append(err_summary)
                     except Exception as exc:
                         logger.debug(f"Exception enabling certificate at {u}: {exc}")
+
+    if attempt_errors:
+        logger.error("Failed to enable/commit SSL certificate on Omada Controller. Sample API responses:")
+        for err in attempt_errors:
+            logger.error(f"  - {err}")
+    else:
+        logger.error("Failed to enable/commit SSL certificate on Omada Controller (no valid API responses received).")
     return False
 
 
@@ -230,31 +246,35 @@ def upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path,
 
     cert_uploaded = False
     key_uploaded = False
+    uploaded_cert_name = "fullchain.pem"
 
-    # 1. Upload SSL Certificate (cert.pem / fullchain.pem)
-    for c_url in cert_urls:
-        try:
-            upload_name = "cert.pem"
-            upload_bytes = cert_bytes
-            cert_leaf_path = cert_path.replace("fullchain.pem", "cert.pem")
-            if os.path.exists(cert_leaf_path):
-                with open(cert_leaf_path, "rb") as clf:
-                    upload_bytes = clf.read()
+    # 1. Upload SSL Certificate (prefer fullchain.pem for complete TLS chain; fallback to leaf cert.pem)
+    cert_candidates = [("fullchain.pem", cert_bytes)]
+    cert_leaf_path = cert_path.replace("fullchain.pem", "cert.pem")
+    if cert_leaf_path != cert_path and os.path.exists(cert_leaf_path):
+        with open(cert_leaf_path, "rb") as clf:
+            cert_candidates.append(("cert.pem", clf.read()))
 
-            logger.info(f"Uploading SSL Certificate ({upload_name}) via [POST {c_url}]...")
-            files = {"file": (upload_name, upload_bytes, "application/x-pem-file")}
-            params = {"cerName": upload_name}
-            data = {"cerName": upload_name}
-            res = session.post(c_url, headers=headers, params=params, data=data, files=files, timeout=30)
-            if res.status_code == 200:
-                res_json = res.json()
-                if res_json.get("errorCode") == 0:
-                    logger.info(f"SSL Certificate successfully uploaded via [POST {c_url}]!")
-                    cert_uploaded = True
-                    break
-                logger.debug(f"Certificate response at {c_url}: {res_json.get('msg')} (code {res_json.get('errorCode')})")
-        except Exception as exc:
-            logger.debug(f"Exception uploading certificate to {c_url}: {exc}")
+    for upload_name, upload_bytes in cert_candidates:
+        for c_url in cert_urls:
+            try:
+                logger.info(f"Uploading SSL Certificate ({upload_name}) via [POST {c_url}]...")
+                files = {"file": (upload_name, upload_bytes, "application/x-pem-file")}
+                params = {"cerName": upload_name}
+                data = {"cerName": upload_name}
+                res = session.post(c_url, headers=headers, params=params, data=data, files=files, timeout=30)
+                if res.status_code == 200:
+                    res_json = res.json()
+                    if res_json.get("errorCode") == 0:
+                        logger.info(f"SSL Certificate ({upload_name}) successfully uploaded via [POST {c_url}]!")
+                        cert_uploaded = True
+                        uploaded_cert_name = upload_name
+                        break
+                    logger.warning(f"Certificate upload response at {c_url} ({upload_name}): {res_json.get('msg')} (code {res_json.get('errorCode')})")
+            except Exception as exc:
+                logger.debug(f"Exception uploading certificate to {c_url}: {exc}")
+        if cert_uploaded:
+            break
 
     # 2. Upload RSA Private Key (privkey.pem)
     for k_url in key_urls:
@@ -270,7 +290,7 @@ def upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path,
                     logger.info(f"RSA Private Key successfully uploaded via [POST {k_url}]!")
                     key_uploaded = True
                     break
-                logger.debug(f"SSL Key response at {k_url}: {res_json.get('msg')} (code {res_json.get('errorCode')})")
+                logger.warning(f"SSL Key upload response at {k_url}: {res_json.get('msg')} (code {res_json.get('errorCode')})")
         except Exception as exc:
             logger.debug(f"Exception uploading key to {k_url}: {exc}")
 
@@ -281,15 +301,22 @@ def upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path,
         cer_id = staged_cert.get("cerId") if staged_cert else None
         key_id = staged_cert.get("keyId") if staged_cert else None
 
-        enable_openapi_certificate(
+        enabled = enable_openapi_certificate(
             session, base_urls, token, omadac_id,
-            cer_name="cert.pem", key_name="privkey.pem", cer_type="PEM",
+            cer_name=uploaded_cert_name, key_name="privkey.pem", cer_type="PEM",
             cer_id=cer_id, key_id=key_id
         )
         time.sleep(1)
         updated_cert = get_openapi_certificate_info(session, base_urls, token, omadac_id)
         if updated_cert is not None:
             logger.info(f"Final Omada Certificate Status: {updated_cert}")
+        is_now_enabled = bool(updated_cert and updated_cert.get("enable") is True)
+        if not enabled and not is_now_enabled:
+            logger.error(
+                "Certificate and key were uploaded, but Omada Controller did not enable/activate the certificate "
+                "(enable remains False). Verify OpenAPI permissions ('Global Other Setting Modify') or enable manually in Omada UI."
+            )
+            return False
         return True
 
     # Fallback to combined bundle if separate endpoints failed
@@ -304,7 +331,10 @@ def upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path,
                 res_json = res.json()
                 if res_json.get("errorCode") == 0:
                     logger.info(f"Combined certificate bundle uploaded via [POST {c_url}]!")
-                    enable_openapi_certificate(session, base_urls, token, omadac_id, cer_name="omada_cert.pem", cer_type="PEM")
+                    enabled = enable_openapi_certificate(session, base_urls, token, omadac_id, cer_name="omada_cert.pem", cer_type="PEM")
+                    if not enabled:
+                        logger.error("Combined certificate bundle uploaded, but enabling the certificate failed.")
+                        return False
                     return True
         except Exception as exc:
             logger.debug(f"Exception during bundle upload: {exc}")
@@ -394,41 +424,35 @@ def execute_deployment(cert_path, key_path, options_file):
     domains = options.get("domains", [])
     primary_domain = domains[0] if domains else None
 
-    live_cert = None
+    live_match = False
     for p in ports_to_check:
         # Test with SNI for the configured domain, then without SNI
         for sni in [primary_domain, None]:
             if not sni and primary_domain:
                 continue
-            live_cert = get_live_tls_cert_details(host, p, sni_hostname=sni)
-            if live_cert:
-                logger.info(f"Omada Live TLS Certificate (port {p}, SNI={sni or 'None'}): Subject={live_cert.get('subject')}, Expires={live_cert.get('notafter')}")
-                if local_fp and live_cert.get("sha256 fingerprint") == local_fp:
+            probed_cert = get_live_tls_cert_details(host, p, sni_hostname=sni)
+            if probed_cert:
+                logger.info(f"Omada Live TLS Certificate (port {p}, SNI={sni or 'None'}): Subject={probed_cert.get('subject')}, Expires={probed_cert.get('notafter')}")
+                if local_fp and probed_cert.get("sha256 fingerprint") == local_fp:
+                    live_match = True
                     break
-        if live_cert and local_fp and live_cert.get("sha256 fingerprint") == local_fp:
+        if live_match:
             break
 
-    # Read persistent record of last successfully deployed certificate
-    last_deployed_fp = None
-    if os.path.exists("/data/last_deployed_cert_fingerprint"):
-        try:
-            with open("/data/last_deployed_cert_fingerprint", "r") as f:
-                last_deployed_fp = f.read().strip()
-        except Exception:
-            pass
-
     existing_cert = get_openapi_certificate_info(session, base_urls, token, omadac_id)
+    is_enabled = bool(existing_cert and existing_cert.get("enable") is True)
+    if live_match and (is_enabled or existing_cert is None):
+        logger.info("Omada Controller is already active with the valid, matching certificate. No upload required.")
+        return True
+
     if existing_cert is not None:
-        is_enabled = existing_cert.get("enable") is True
-        is_pem = existing_cert.get("cerType") == "PEM"
-        live_match = bool(live_cert and local_fp and live_cert.get("sha256 fingerprint") == local_fp)
-        saved_fp_match = bool(last_deployed_fp and local_fp and last_deployed_fp == local_fp)
-
-        if live_match or (is_enabled and is_pem) or (saved_fp_match and is_pem):
-            logger.info("Omada Controller is already active with the valid, matching certificate. No upload required.")
-            return True
-
-    logger.info("Omada Controller certificate needs updating (expired, disabled, or does not match). Proceeding with upload...")
+        logger.info(
+            f"Omada Controller certificate needs updating "
+            f"(live_match={live_match}, enable={is_enabled}, cerType={existing_cert.get('cerType')}). "
+            f"Proceeding with upload..."
+        )
+    else:
+        logger.info("Omada Controller certificate needs updating (live TLS does not match local cert). Proceeding with upload...")
 
     with open(cert_path, "rb") as cf:
         cert_bytes = cf.read()
@@ -452,8 +476,22 @@ def execute_deployment(cert_path, key_path, options_file):
 
     uploaded = upload_openapi_cert_and_key(session, base_urls, token, omadac_id, cert_path, key_path, cert_bytes, key_bytes, combined_pem_bytes)
     if uploaded:
-        logger.info("Omada SSL certificate and RSA private key uploaded successfully via OpenAPI.")
-        if local_fp:
+        logger.info("Omada SSL certificate and RSA private key uploaded and enabled successfully via OpenAPI.")
+        # Re-verify live TLS certificate after applying
+        time.sleep(2)
+        verified_live = False
+        for p in ports_to_check:
+            probed_cert = get_live_tls_cert_details(host, p, sni_hostname=primary_domain)
+            if probed_cert and local_fp and probed_cert.get("sha256 fingerprint") == local_fp:
+                logger.info(f"Verified live TLS certificate on port {p} now matches the renewed local certificate.")
+                verified_live = True
+                break
+        if not verified_live:
+            logger.warning(
+                "Certificate was uploaded and enabled, but live TLS probe does not yet serve the new certificate. "
+                "Omada Controller may require a restart to activate the updated TLS certificate."
+            )
+        if local_fp and verified_live:
             try:
                 with open("/data/last_deployed_cert_fingerprint", "w") as f:
                     f.write(local_fp)

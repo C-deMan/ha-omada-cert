@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.4.9] - 2026-12-05
+
+### Fixed
+- **Strict Live TLS Verification Before Skipping Upload**: Only skip deployment when the Omada Controller's live TLS certificate SHA-256 fingerprint actually matches the local certificate and custom certificates are enabled. Prevents skipped renewals when an older PEM cert is enabled or when a prior run failed to activate the certificate.
+- **Explicit Certificate Enable Verification & Error Reporting**: `upload_openapi_cert_and_key()` now verifies that `enable_openapi_certificate()` succeeded and `enable` is `True` before reporting success, and logs sample Omada API error responses at `ERROR` level when enabling fails.
+- **Fullchain Upload with Leaf Fallback**: Uploads `fullchain.pem` first so clients (such as Home Assistant's `tplink_omada` integration) receive the full certificate chain, falling back to `cert.pem` if the controller rejects the chain.
+- **Post-Deployment Live TLS Re-Probe**: Re-checks the controller's live TLS certificate after deployment and logs a clear warning if a controller restart is required to activate it.
+
+### Changed
+- **Removed Deprecated 32-bit Architectures**: Removed `armhf`, `armv7`, and `i386` from `config.yaml` and `build.yaml` to eliminate Home Assistant Supervisor deprecation warnings.
+
 ## [1.4.8] - 2026-08-31
 
 ### Changed
