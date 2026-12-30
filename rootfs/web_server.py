@@ -5,12 +5,14 @@ Provides live certificate status, 'Check & Sync Now', 'Force Renew Certificate N
 and 'Clear Log File' actions.
 """
 
+import html as html_lib
 import os
 import json
+import shutil
 import time
 import subprocess
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
 CONFIG_PATH = "/data/options.json"
@@ -21,14 +23,46 @@ LAST_ACTION_OUTPUT = ""
 LAST_ACTION_TIME = ""
 
 
-def run_command_action(cmd):
+def append_addon_log(text):
+    if not text:
+        return
+    try:
+        with open(ADDON_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(text)
+            if not text.endswith("\n"):
+                f.write("\n")
+    except Exception:
+        pass
+
+
+def copy_certs_to_ha_ssl(options, primary_domain):
+    if not options.get("copy_to_ha_ssl", True) or not primary_domain:
+        return ""
+    cert_dir = f"/data/letsencrypt/live/{primary_domain}"
+    fullchain = os.path.join(cert_dir, "fullchain.pem")
+    privkey = os.path.join(cert_dir, "privkey.pem")
+    if not os.path.exists(fullchain) or not os.path.exists(privkey):
+        return ""
+
+    ssl_subdir = str(options.get("ssl_subdir", "omada") or "").strip().strip("/")
+    dest_dir = os.path.join("/ssl", ssl_subdir) if ssl_subdir else "/ssl"
+    os.makedirs(dest_dir, exist_ok=True)
+    for fname in ("fullchain.pem", "privkey.pem", "cert.pem", "chain.pem"):
+        src = os.path.join(cert_dir, fname)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(dest_dir, fname))
+    msg = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [INFO] Copied certificates to Home Assistant {dest_dir} directory.\n"
+    append_addon_log(msg)
+    return msg
+
+
+def run_command_action(cmd_args):
     global LAST_ACTION_OUTPUT, LAST_ACTION_TIME
     with RUN_LOCK:
         LAST_ACTION_TIME = time.strftime("%Y-%m-%d %H:%M:%S")
         try:
             proc = subprocess.run(
-                cmd,
-                shell=True,
+                cmd_args,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -37,9 +71,11 @@ def run_command_action(cmd):
             LAST_ACTION_OUTPUT = proc.stdout
             if proc.stdout:
                 print(proc.stdout, flush=True)
+                append_addon_log(proc.stdout)
             return proc.returncode == 0, proc.stdout
         except Exception as exc:
             LAST_ACTION_OUTPUT = f"Error executing action: {exc}"
+            append_addon_log(LAST_ACTION_OUTPUT)
             return False, LAST_ACTION_OUTPUT
 
 
@@ -149,6 +185,7 @@ class IngressHandler(BaseHTTPRequestHandler):
 
         ingress_path = self.headers.get("X-Ingress-Path", "").rstrip("/")
         status = get_status_data()
+        esc = html_lib.escape
 
         cert_badge = '<span class="badge success">Active</span>' if status["cert_exists"] else '<span class="badge warning">Not Issued Yet</span>'
 
@@ -332,8 +369,8 @@ class IngressHandler(BaseHTTPRequestHandler):
     <div class="container">
         <div class="header">
             <h1>
-                <img src="{ingress_path}/logo.png" alt="Logo" class="header-logo" onerror="this.style.display='none'">
-                <span>Omada & Cloudflare SSL Certificate Manager</span>
+                <img src="{esc(ingress_path, quote=True)}/logo.png" alt="Logo" class="header-logo" onerror="this.style.display='none'">
+                <span>Omada &amp; Cloudflare SSL Certificate Manager</span>
             </h1>
             <div>{cert_badge}</div>
         </div>
@@ -343,19 +380,19 @@ class IngressHandler(BaseHTTPRequestHandler):
                 <h2>Let's Encrypt Certificate (2048-bit RSA)</h2>
                 <div class="item">
                     <div class="item-label">Primary Domain</div>
-                    <div class="item-value">{status["primary_domain"]}</div>
+                    <div class="item-value">{esc(str(status["primary_domain"]))}</div>
                 </div>
                 <div class="item">
                     <div class="item-label">Subject</div>
-                    <div class="item-value">{status["cert_subject"]}</div>
+                    <div class="item-value">{esc(str(status["cert_subject"]))}</div>
                 </div>
                 <div class="item">
                     <div class="item-label">Expiration Date</div>
-                    <div class="item-value">{status["cert_expires"]}</div>
+                    <div class="item-value">{esc(str(status["cert_expires"]))}</div>
                 </div>
                 <div class="item">
                     <div class="item-label">SHA256 Fingerprint</div>
-                    <div class="item-value" style="font-size:12px;">{status["cert_fingerprint"]}</div>
+                    <div class="item-value" style="font-size:12px;">{esc(str(status["cert_fingerprint"]))}</div>
                 </div>
             </div>
 
@@ -363,18 +400,18 @@ class IngressHandler(BaseHTTPRequestHandler):
                 <h2>Omada Controller</h2>
                 <div class="item">
                     <div class="item-label">Controller URL</div>
-                    <div class="item-value">{status["omada_url"]}</div>
+                    <div class="item-value">{esc(str(status["omada_url"]))}</div>
                 </div>
                 <div class="item">
                     <div class="item-label">Authentication</div>
-                    <div class="item-value">{status["omada_auth_mode"]}</div>
+                    <div class="item-value">{esc(str(status["omada_auth_mode"]))}</div>
                 </div>
                 <div class="item">
                     <div class="item-label">Scheduled Maintenance</div>
-                    <div class="item-value">{str(status["schedule_frequency"]).capitalize()} at {status["schedule_time"]}</div>
+                    <div class="item-value">{esc(str(status["schedule_frequency"]).capitalize())} at {esc(str(status["schedule_time"]))}</div>
                 </div>
                 <div class="item">
-                    <div class="item-label">Key & Activation</div>
+                    <div class="item-label">Key &amp; Activation</div>
                     <div class="item-value">RSA PEM (Reboot on update: {"Enabled" if status["omada_reboot_on_update"] else "Disabled"})</div>
                 </div>
             </div>
@@ -382,7 +419,7 @@ class IngressHandler(BaseHTTPRequestHandler):
 
         <div class="actions">
             <button id="btnCheck" class="btn btn-accent" onclick="triggerAction('check')">
-                🔄 Check & Sync Certificate Now
+                🔄 Check &amp; Sync Certificate Now
             </button>
             <button id="btnForce" class="btn btn-danger" onclick="triggerAction('force_renew')">
                 ⚡ Force Renew Certificate Now
@@ -399,11 +436,11 @@ class IngressHandler(BaseHTTPRequestHandler):
             <div class="console-header">
                 <span>Action Output Console</span>
                 <div class="console-header-right">
-                    <span id="actionTime">{status["last_action_time"] or "Idle"}</span>
+                    <span id="actionTime">{esc(str(status["last_action_time"] or "Idle"))}</span>
                     <button type="button" class="btn-copy" onclick="copyText('output', this)">📋 Copy Output</button>
                 </div>
             </div>
-            <pre id="output">{status["last_action_output"] or "Ready for actions..."}</pre>
+            <pre id="output">{esc(str(status["last_action_output"] or "Ready for actions..."))}</pre>
         </div>
 
         <div class="console-card">
@@ -414,13 +451,28 @@ class IngressHandler(BaseHTTPRequestHandler):
                     <button type="button" class="btn-copy" onclick="copyText('daemonLogs', this)">📋 Copy Logs</button>
                 </div>
             </div>
-            <pre id="daemonLogs" style="color: #7ee787;">{status["recent_logs"] or "No log output recorded yet."}</pre>
+            <pre id="daemonLogs" style="color: #7ee787;">{esc(str(status["recent_logs"] or "No log output recorded yet."))}</pre>
         </div>
     </div>
 
     <script>
-        const baseUrl = "{ingress_path}";
-        
+        const baseUrl = {json.dumps(ingress_path)};
+
+        async function refreshLogs() {{
+            try {{
+                const res = await fetch(baseUrl + "/api/logs");
+                if (!res.ok) return;
+                const data = await res.json();
+                const el = document.getElementById("daemonLogs");
+                if (el && typeof data.logs === "string") {{
+                    el.innerText = data.logs || "No log output recorded yet.";
+                }}
+            }} catch (err) {{
+                // Ignore transient polling errors
+            }}
+        }}
+        setInterval(refreshLogs, 15000);
+
         async function copyText(elementId, btn) {{
             const el = document.getElementById(elementId);
             if (!el) return;
@@ -472,6 +524,8 @@ class IngressHandler(BaseHTTPRequestHandler):
                 actionTime.innerText = new Date().toLocaleTimeString();
                 if (action === "clear_logs") {{
                     document.getElementById("daemonLogs").innerText = "Logs cleared.";
+                }} else {{
+                    refreshLogs();
                 }}
             }} catch (err) {{
                 output.innerText = "Error executing action: " + err;
@@ -503,7 +557,7 @@ class IngressHandler(BaseHTTPRequestHandler):
             cert_path = f"/data/letsencrypt/live/{primary_domain}/fullchain.pem"
             key_path = f"/data/letsencrypt/live/{primary_domain}/privkey.pem"
 
-            cmd = f"python3 /deploy_omada.py deploy '{cert_path}' '{key_path}' '{CONFIG_PATH}'"
+            cmd = ["python3", "/deploy_omada.py", "deploy", cert_path, key_path, CONFIG_PATH]
             success, out = run_command_action(cmd)
             self._send_json({"success": success, "output": out})
             return
@@ -522,31 +576,42 @@ class IngressHandler(BaseHTTPRequestHandler):
             email = options.get("letsencrypt_email", "")
 
             cf_ini = "/data/letsencrypt/cloudflare.ini"
-            domain_args = " ".join([f"-d {d}" for d in domains])
+            certbot_cmd = [
+                "certbot", "certonly",
+                "--config-dir", "/data/letsencrypt",
+                "--work-dir", "/data/letsencrypt-work",
+                "--logs-dir", "/data/letsencrypt-log",
+                "--server", "https://acme-v02.api.letsencrypt.org/directory",
+                "--dns-cloudflare",
+                "--dns-cloudflare-credentials", cf_ini,
+                "--dns-cloudflare-propagation-seconds", "30",
+                "--non-interactive",
+                "--agree-tos",
+                "--email", email,
+                "--cert-name", primary_domain,
+                "--key-type", "rsa",
+                "--rsa-key-size", "2048",
+                "--force-renewal",
+            ]
+            for domain in domains:
+                certbot_cmd.extend(["-d", domain])
 
-            # Run certbot with official Let's Encrypt Production server & --force-renewal
-            certbot_cmd = (
-                f"certbot certonly --config-dir /data/letsencrypt --work-dir /data/letsencrypt-work "
-                f"--logs-dir /data/letsencrypt-log --server https://acme-v02.api.letsencrypt.org/directory "
-                f"--dns-cloudflare --dns-cloudflare-credentials '{cf_ini}' "
-                f"--dns-cloudflare-propagation-seconds 30 --non-interactive --agree-tos --email '{email}' "
-                f"--cert-name '{primary_domain}' --key-type rsa --rsa-key-size 2048 --force-renewal {domain_args}"
-            )
             success, cert_out = run_command_action(certbot_cmd)
 
             cert_path = f"/data/letsencrypt/live/{primary_domain}/fullchain.pem"
             key_path = f"/data/letsencrypt/live/{primary_domain}/privkey.pem"
 
             if success:
-                deploy_cmd = f"python3 /deploy_omada.py deploy '{cert_path}' '{key_path}' '{CONFIG_PATH}'"
+                ssl_out = copy_certs_to_ha_ssl(options, primary_domain)
+                deploy_cmd = ["python3", "/deploy_omada.py", "deploy", cert_path, key_path, CONFIG_PATH]
                 d_success, d_out = run_command_action(deploy_cmd)
-                full_out = f"Certbot Output:\n{cert_out}\n\nOmada Deploy Output:\n{d_out}"
+                full_out = f"Certbot Output:\n{cert_out}\n\n{ssl_out}Omada Deploy Output:\n{d_out}"
                 self._send_json({"success": d_success, "output": full_out})
             elif os.path.exists(cert_path) and os.path.exists(key_path):
-                # Fallback to deploying existing certificate on disk
-                deploy_cmd = f"python3 /deploy_omada.py deploy '{cert_path}' '{key_path}' '{CONFIG_PATH}'"
+                ssl_out = copy_certs_to_ha_ssl(options, primary_domain)
+                deploy_cmd = ["python3", "/deploy_omada.py", "deploy", cert_path, key_path, CONFIG_PATH]
                 d_success, d_out = run_command_action(deploy_cmd)
-                full_out = f"Certbot Notice (rate-limited or skipped):\n{cert_out}\n\nExisting certificate on disk deployed to Omada:\n{d_out}"
+                full_out = f"Certbot Notice (rate-limited or skipped):\n{cert_out}\n\n{ssl_out}Existing certificate on disk deployed to Omada:\n{d_out}"
                 self._send_json({"success": d_success, "output": full_out})
             else:
                 self._send_json({"success": False, "output": f"Certbot Force Renewal Failed:\n{cert_out}"})
@@ -574,7 +639,7 @@ class IngressHandler(BaseHTTPRequestHandler):
 
 def main():
     port = int(os.environ.get("INGRESS_PORT", 8099))
-    server = HTTPServer(("0.0.0.0", port), IngressHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), IngressHandler)
     server.serve_forever()
 
 

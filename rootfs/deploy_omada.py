@@ -90,8 +90,10 @@ def get_controller_info(session, base_url):
                 if data.get("errorCode") == 0 and "result" in data:
                     res = data["result"]
                     cid = res.get("omadacId") or res.get("controllerId")
+                    ctrl_ver = res.get("controllerVer") or res.get("apiVer")
                     if cid:
-                        logger.info(f"Connected to Controller ID [{cid}] via {url}")
+                        ver_suffix = f", version={ctrl_ver}" if ctrl_ver else ""
+                        logger.info(f"Connected to Controller ID [{cid}{ver_suffix}] via {url}")
                         return cid
         except Exception as exc:
             logger.debug(f"Could not fetch {url}: {exc}")
@@ -680,7 +682,7 @@ def execute_deployment(cert_path, key_path, options_file):
 
     parsed_url = urlparse(url)
     host = parsed_url.hostname or url.replace("https://", "").replace("http://", "").split(":")[0]
-    port = parsed_url.port or (8043 if ":8043" in url else (443 if ":443" in url else 8043))
+    port = parsed_url.port or (8043 if ":8043" in url else 443)
 
     if ":443" in url:
         openapi_urls = [url, url.replace(":443", ":8043")]
@@ -689,8 +691,8 @@ def execute_deployment(cert_path, key_path, options_file):
         openapi_urls = [url.replace(":8043", ":443"), url]
         web_urls = [url, url.replace(":8043", ":443")]
     else:
-        openapi_urls = [f"{url}:443", f"{url}:8043", url]
-        web_urls = [f"{url}:8043", f"{url}:443", url]
+        openapi_urls = [url, f"{url}:443", f"{url}:8043"]
+        web_urls = [url, f"{url}:443", f"{url}:8043"]
 
     discovered_id = get_controller_info(session, url)
     if not discovered_id:
@@ -713,19 +715,17 @@ def execute_deployment(cert_path, key_path, options_file):
 
     # Inspect live TLS certificate currently served by Omada Controller
     ports_to_check = [port]
-    for p in [8043, 443]:
+    for p in [443, 8043]:
         if p not in ports_to_check:
             ports_to_check.append(p)
 
     domains = options.get("domains", [])
     primary_domain = domains[0] if domains else None
+    sni_candidates = [primary_domain] if primary_domain else [None]
 
     live_match = False
     for p in ports_to_check:
-        # Test with SNI for the configured domain, then without SNI
-        for sni in [primary_domain, None]:
-            if not sni and primary_domain:
-                continue
+        for sni in sni_candidates:
             probed_cert = get_live_tls_cert_details(host, p, sni_hostname=sni)
             if probed_cert:
                 logger.info(f"Omada Live TLS Certificate (port {p}, SNI={sni or 'None'}): Subject={probed_cert.get('subject')}, Expires={probed_cert.get('notafter')}")

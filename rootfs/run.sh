@@ -48,7 +48,7 @@ get_addon_version() {
             http://supervisor/addons/self/info 2>/dev/null | jq --raw-output '.data.version // empty' 2>/dev/null || true)
     fi
     if [ -z "$ver" ]; then
-        ver="1.1.3"
+        ver="unknown"
     fi
     echo "$ver"
 }
@@ -115,11 +115,15 @@ cleanup() {
 }
 trap cleanup SIGTERM SIGINT SIGHUP
 
-print_banner_start
-
-# Tee output to persistent log file in /data
+# Prepare persistent log file and tee stdout/stderr so the Ingress Web UI shows daemon activity
 mkdir -p /data/letsencrypt /data/letsencrypt-work /data/letsencrypt-log /ssl
 touch /data/addon.log
+if [ "$(wc -l < /data/addon.log 2>/dev/null || echo 0)" -gt 2000 ]; then
+    tail -n 1000 /data/addon.log > /data/addon.log.tmp && mv /data/addon.log.tmp /data/addon.log
+fi
+exec > >(tee -a /data/addon.log) 2>&1
+
+print_banner_start
 
 # Start Ingress Web Server in background
 log_info "Starting Ingress Web Dashboard on port 8099..."
@@ -134,7 +138,6 @@ fi
 # Read options using jq
 CLOUDFLARE_API_TOKEN=$(jq --raw-output '.cloudflare_api_token // empty' "$CONFIG_PATH")
 LETSENCRYPT_EMAIL=$(jq --raw-output '.letsencrypt_email // empty' "$CONFIG_PATH")
-RENEW_INTERVAL_HOURS=$(jq --raw-output '.renew_interval_hours // 12' "$CONFIG_PATH")
 COPY_TO_HA_SSL=$(jq --raw-output '.copy_to_ha_ssl // true' "$CONFIG_PATH")
 SSL_SUBDIR=$(jq --raw-output '.ssl_subdir // "omada"' "$CONFIG_PATH")
 OMADA_ENABLED=$(jq --raw-output '.omada.enabled // false' "$CONFIG_PATH")

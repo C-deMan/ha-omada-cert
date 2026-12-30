@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.2] - 2026-12-30
+
+### Added
+- **Omada SDN Controller v6.3 / v6.4 Compatibility Documentation**: Documented verified support for Omada SDN Controller v6 (tested on OC200 v1.0 up to controller `6.4.0.57` / firmware `1.43.14`) and Home Assistant `2026.x`, updated `README.md` and `DOCS.md` to reflect Web API v2 configuration and split-horizon DNS best practices.
+- **Controller Version Logging**: Logs the detected Omada Controller version from `/api/info` during deployment for easier troubleshooting.
+- **Live Auto-Refreshing Daemon Logs in Web UI**: The Ingress dashboard now automatically refreshes `/api/logs` every 15 seconds and after manual actions complete.
+
+### Fixed
+- **Persistent Daemon Log File (`/data/addon.log`)**: Properly teed `run.sh` stdout/stderr to `/data/addon.log` (with automatic startup line-count trimming) and appended Web UI action output so the Ingress dashboard's *Add-on Daemon Activity Log* panel actually populates.
+- **Force Renew `/ssl` Sync**: Pressing **Force Renew Certificate Now** in the Web UI now also copies the renewed certificate files to `/ssl/<ssl_subdir>` (matching scheduled runs).
+- **Port 443 Priority for Hardware Controllers**: When `omada.url` omits an explicit port, `deploy_omada.py` now prioritizes port `443` (OC200/OC300/OC400 default) before falling back to `:8043`.
+
+### Security & Reliability
+- **Eliminated `shell=True` in `web_server.py`**: Switched subprocess invocations to argument lists (`shell=False`) and HTML-escaped all dynamic values rendered in the Ingress dashboard.
+- **Multi-Threaded Ingress Server**: Switched from `HTTPServer` to `ThreadingHTTPServer` so long-running certificate actions do not block dashboard or log requests.
+
 ## [1.5.1] - 2026-12-05
 
 ### Fixed

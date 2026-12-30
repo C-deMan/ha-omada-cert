@@ -33,7 +33,17 @@ body:
       options:
         - "Hardware Controller (OC200)"
         - "Hardware Controller (OC300)"
+        - "Hardware Controller (OC400)"
         - "Software Controller (Linux/Docker/Windows)"
         - "Other"
     validations:
       required: true
+
+  - type: input
+    id: controller_version
+    attributes:
+      label: "Omada Controller Version"
+      description: "Controller software version (e.g., 6.4.0.57) and hardware firmware if applicable."
+      placeholder: "e.g., 6.4.0.57"
+    validations:
+      required: false
